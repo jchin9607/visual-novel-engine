@@ -19,11 +19,18 @@ from PySide6.QtWidgets import (
     QGraphicsPathItem,
     QGraphicsScene,
     QGraphicsView,
+    QAbstractItemView,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QPushButton,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -32,6 +39,7 @@ from PySide6.QtWidgets import (
 NODE_WIDTH = 230
 NODE_HEIGHT = 140
 PORT_RADIUS = 7
+PORT_LABEL_WIDTH = 42
 
 # A Node
 class StoryNode(QGraphicsObject):
@@ -49,13 +57,40 @@ class StoryNode(QGraphicsObject):
         self.setZValue(1)
 
     def boundingRect(self):
-        return QRectF(-PORT_RADIUS, 0, NODE_WIDTH + PORT_RADIUS * 2, NODE_HEIGHT)
+        return QRectF(
+            -PORT_LABEL_WIDTH,
+            0,
+            NODE_WIDTH + PORT_LABEL_WIDTH * 2,
+            self.node_height(),
+        )
+
+    def node_height(self):
+        return NODE_HEIGHT
+
+    def input_port_y(self):
+        return self.node_height() / 2
+
+    def output_port_count(self):
+        return 1
+
+    def output_port_y(self, index):
+        return self.node_height() / 2
+
+    def output_label(self, index):
+        return "OUT"
 
     def input_port(self):
-        return self.mapToScene(0, NODE_HEIGHT / 2)
+        return self.mapToScene(0, self.input_port_y())
 
-    def output_port(self):
-        return self.mapToScene(NODE_WIDTH, NODE_HEIGHT / 2)
+    def output_port(self, index=0):
+        return self.mapToScene(NODE_WIDTH, self.output_port_y(index))
+
+    def paint_content(self, painter):
+        painter.drawText(
+            QRectF(13, 64, NODE_WIDTH - 26, self.node_height() - 72),
+            Qt.AlignTop | Qt.TextWordWrap,
+            self.text,
+        )
 
     def paint(self, painter, option, widget=None):
         colors = {
@@ -65,11 +100,12 @@ class StoryNode(QGraphicsObject):
         }
         color = colors.get(self.node_type, QColor("#d8d8d8"))
         outline = QColor("#ffffff") if self.isSelected() else QColor("#777777")
+        height = self.node_height()
 
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setPen(QPen(outline, 2 if self.isSelected() else 1))
         painter.setBrush(QColor("#080808"))
-        painter.drawRoundedRect(QRectF(0, 0, NODE_WIDTH, NODE_HEIGHT), 10, 10)
+        painter.drawRoundedRect(QRectF(0, 0, NODE_WIDTH, height), 10, 10)
 
         painter.setPen(Qt.NoPen)
         painter.setBrush(color)
@@ -89,33 +125,60 @@ class StoryNode(QGraphicsObject):
             self.node_type.upper(),
         )
         painter.setPen(QColor("#eeeeee"))
-        painter.drawText(
-            QRectF(13, 64, NODE_WIDTH - 26, 62),
-            Qt.AlignTop | Qt.TextWordWrap,
-            self.text,
-        )
+        self.paint_content(painter)
 
+        input_y = self.input_port_y()
         painter.setPen(QPen(QColor("#080808"), 2))
         painter.setBrush(QColor("#aaaaaa"))
-        painter.drawEllipse(QRectF(-PORT_RADIUS, NODE_HEIGHT / 2 - PORT_RADIUS, 14, 14))
-        scene = self.scene()
-        if isinstance(scene, StoryGraphScene) and scene.pending_source is self:
-            painter.setBrush(QColor("#ffffff"))
-        else:
-            painter.setBrush(QColor("#aaaaaa"))
         painter.drawEllipse(
-            QRectF(NODE_WIDTH - PORT_RADIUS, NODE_HEIGHT / 2 - PORT_RADIUS, 14, 14)
+            QRectF(-PORT_RADIUS, input_y - PORT_RADIUS, 14, 14)
         )
         painter.setPen(QColor("#bbbbbb"))
-        painter.drawText(QRectF(-20, NODE_HEIGHT / 2 + 12, 45, 16), "IN")
         painter.drawText(
-            QRectF(NODE_WIDTH - 20, NODE_HEIGHT / 2 + 12, 45, 16), "OUT"
+            QRectF(-PORT_LABEL_WIDTH, input_y - 8, PORT_LABEL_WIDTH - 10, 16),
+            Qt.AlignRight | Qt.AlignVCenter,
+            "IN",
         )
+
+        scene = self.scene()
+        pending = scene.pending_source if isinstance(scene, StoryGraphScene) else None
+        for index in range(self.output_port_count()):
+            output_y = self.output_port_y(index)
+            is_pending = (
+                pending is not None
+                and pending[0] is self
+                and pending[1] == index
+            )
+            painter.setPen(QPen(QColor("#080808"), 2))
+            painter.setBrush(
+                QColor("#ffffff") if is_pending else QColor("#aaaaaa")
+            )
+            painter.drawEllipse(
+                QRectF(
+                    NODE_WIDTH - PORT_RADIUS,
+                    output_y - PORT_RADIUS,
+                    14,
+                    14,
+                )
+            )
+            label = self.output_label(index)
+            if label:
+                painter.setPen(QColor("#bbbbbb"))
+                painter.drawText(
+                    QRectF(
+                        NODE_WIDTH + 10,
+                        output_y - 8,
+                        PORT_LABEL_WIDTH - 10,
+                        16,
+                    ),
+                    Qt.AlignLeft | Qt.AlignVCenter,
+                    label,
+                )
 
     def mousePressEvent(self, event):
         local_pos = event.pos()
         if abs(local_pos.x()) <= PORT_RADIUS + 5 and abs(
-            local_pos.y() - NODE_HEIGHT / 2
+            local_pos.y() - self.input_port_y()
         ) <= PORT_RADIUS + 5:
             scene = self.scene()
             if isinstance(scene, StoryGraphScene):
@@ -123,30 +186,45 @@ class StoryNode(QGraphicsObject):
             event.accept()
             return
 
-        if abs(local_pos.x() - NODE_WIDTH) <= PORT_RADIUS + 5 and abs(
-            local_pos.y() - NODE_HEIGHT / 2
-        ) <= PORT_RADIUS + 5:
-            scene = self.scene()
-            if isinstance(scene, StoryGraphScene):
-                scene.handle_output_click(self)
-            event.accept()
-            return
+        if abs(local_pos.x() - NODE_WIDTH) <= PORT_RADIUS + 5:
+            for index in range(self.output_port_count()):
+                if abs(local_pos.y() - self.output_port_y(index)) <= PORT_RADIUS + 5:
+                    scene = self.scene()
+                    if isinstance(scene, StoryGraphScene):
+                        scene.handle_output_click(self, index)
+                    event.accept()
+                    return
 
         super().mousePressEvent(event)
 
     def mouseDoubleClickEvent(self, event):
-        title, accepted = QInputDialog.getText(
-            None, "Edit story node", "Node title:", text=self.title
-        )
-        if accepted and title.strip():
-            self.title = title.strip()
-        text, accepted = QInputDialog.getMultiLineText(
-            None, "Edit story node", "Dialogue or choice text:", self.text
-        )
-        if accepted:
-            self.text = text.strip()
-        self.update()
+        self.edit_dialog()
         event.accept()
+
+    def edit_dialog(self):
+        dialog = QDialog()
+        dialog.setWindowTitle("Edit story node")
+        form = QFormLayout(dialog)
+
+        title_input = QLineEdit(self.title)
+        text_input = QTextEdit()
+        text_input.setPlainText(self.text)
+        form.addRow("Node title:", title_input)
+        form.addRow("Dialogue or choice text:", text_input)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.Ok | QDialogButtonBox.Cancel
+        )
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+
+        if dialog.exec() == QDialog.Accepted:
+            title = title_input.text().strip()
+            if title:
+                self.title = title
+            self.text = text_input.toPlainText().strip()
+            self.update()
 
     def itemChange(self, change, value):
         if change == QGraphicsItem.ItemPositionHasChanged:
@@ -154,12 +232,123 @@ class StoryNode(QGraphicsObject):
                 edge.update_path()
         return super().itemChange(change, value)
 
+
+class StartNode(StoryNode):
+    def __init__(self):
+        super().__init__("Start", "The story begins here.", "Start")
+
+    
+
+
+class DialogueNode(StoryNode):
+    def __init__(self):
+        super().__init__(
+            "Dialogue", "Double-click to write dialogue.", "Dialogue"
+        )
+
+
+class ChoiceNode(StoryNode):
+    CHOICE_TOP = 66
+    CHOICE_ROW_HEIGHT = 32
+
+    def __init__(self):
+        super().__init__("Choice", "Choose what happens next.", "Choice")
+        self.choices = ["Option 1", "Option 2"]
+
+    def node_height(self):
+        return (
+            self.CHOICE_TOP
+            + max(1, len(self.choices)) * self.CHOICE_ROW_HEIGHT
+            + 8
+        )
+
+    def input_port_y(self):
+        return self.node_height() / 2
+
+    def output_port_count(self):
+        return len(self.choices)
+
+    def output_port_y(self, index):
+        return (
+            self.CHOICE_TOP
+            + index * self.CHOICE_ROW_HEIGHT
+            + self.CHOICE_ROW_HEIGHT / 2
+        )
+
+    def output_label(self, index):
+        return ""
+
+    def paint_content(self, painter):
+        for index, choice in enumerate(self.choices):
+            painter.drawText(
+                QRectF(
+                    13,
+                    self.CHOICE_TOP + index * self.CHOICE_ROW_HEIGHT,
+                    NODE_WIDTH - 40,
+                    self.CHOICE_ROW_HEIGHT,
+                ),
+                Qt.AlignVCenter | Qt.TextWordWrap,
+                choice,
+            )
+
+    def edit_dialog(self):
+        dialog = QDialog()
+        dialog.setWindowTitle("Edit choices")
+        form = QFormLayout(dialog)
+
+        title_input = QLineEdit(self.title)
+        choices_list = QListWidget()
+        choices_list.setEditTriggers(
+            QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+        )
+        for choice in self.choices:
+            item = QListWidgetItem(choice)
+            item.setFlags(item.flags() | Qt.ItemIsEditable)
+            choices_list.addItem(item)
+
+        add_button = QPushButton("Add choice")
+
+        def add_choice():
+            item = QListWidgetItem("New choice")
+            item.setFlags(item.flags() | Qt.ItemIsEditable)
+            choices_list.addItem(item)
+            choices_list.setCurrentItem(item)
+            choices_list.editItem(item)
+
+        add_button.clicked.connect(add_choice)
+        form.addRow("Node title:", title_input)
+        form.addRow("Choices (double-click to edit):", choices_list)
+        form.addRow(add_button)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.Ok | QDialogButtonBox.Cancel
+        )
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+
+        if dialog.exec() == QDialog.Accepted:
+            title = title_input.text().strip()
+            if title:
+                self.title = title
+            choices = []
+            for index in range(choices_list.count()):
+                choice = choices_list.item(index).text().strip()
+                choices.append(choice or f"Option {index + 1}")
+            self.prepareGeometryChange()
+            self.choices = choices or ["Option 1"]
+            self.update()
+            for edge in self.edges:
+                edge.update_path()
+
+
 # the link between Nodes
 class StoryConnection(QGraphicsPathItem):
-    def __init__(self, source, target):
+    def __init__(self, source, target, source_port_index=0):
         super().__init__()
         self.source = source
         self.target = target
+        self.source_port_index = source_port_index
         self.setZValue(0)
         self.setPen(QPen(QColor("#aaaaaa"), 2.5, Qt.SolidLine, Qt.RoundCap))
         self.setFlag(QGraphicsItem.ItemIsSelectable, True)
@@ -169,7 +358,7 @@ class StoryConnection(QGraphicsPathItem):
         self.update_path()
 
     def update_path(self):
-        start = self.source.output_port()
+        start = self.source.output_port(self.source_port_index)
         end = self.target.input_port()
         bend = max(55, abs(end.x() - start.x()) * 0.45)
 
@@ -238,54 +427,71 @@ class StoryGraphScene(QGraphicsScene):
             painter.drawLine(*line)
 
     def add_node(self, position, node_type="Dialogue"):
-        defaults = {
-            "Start": ("Start", "The story begins here."),
-            "Choice": ("Choice", "Choose what happens next."),
-            "Dialogue": ("Dialogue", "Double-click to write dialogue."),
+        node_classes = {
+            "Start": StartNode,
+            "Dialogue": DialogueNode,
+            "Choice": ChoiceNode,
         }
-        title, text = defaults[node_type]
-        node = StoryNode(title, text, node_type)
+        node = node_classes[node_type]()
         self.addItem(node)
         node.setPos(position)
         self.nodes.append(node)
         return node
 
-    def handle_output_click(self, node):
-        if self.pending_source is node:
+    def handle_output_click(self, node, port_index=0):
+        previous = self.pending_source
+        if (
+            previous is not None
+            and previous[0] is node
+            and previous[1] == port_index
+        ):
             self.pending_source = None
             self.connectionMessage.emit("Connection cancelled.")
         else:
-            self.pending_source = node
+            self.pending_source = (node, port_index)
             self.connectionMessage.emit(
-                "Output selected — click another node's IN port to connect."
+                f"Output {port_index + 1} selected — click another node's IN port."
             )
+        if previous is not None:
+            previous[0].update()
+        node.update()
         self.update()
 
     def handle_input_click(self, target):
-        source = self.pending_source
-        if source is None:
+        pending = self.pending_source
+        if pending is None:
             self.connectionMessage.emit("Select a node's OUT port first.")
             return
+        source, source_port_index = pending
         if source is target:
             self.connectionMessage.emit("A node cannot connect to itself.")
             return
         if any(
-            edge.source is source and edge.target is target
+            edge.source is source
+            and edge.source_port_index == source_port_index
+            and edge.target is target
             for edge in self.connections
         ):
             self.connectionMessage.emit("Those nodes are already connected.")
             self.pending_source = None
+            source.update()
             return
 
-        edge = StoryConnection(source, target)
+        edge = StoryConnection(source, target, source_port_index)
         self.addItem(edge)
         self.connections.append(edge)
         self.pending_source = None
+        source.update()
         self.connectionMessage.emit("Nodes connected.")
 
     def delete_selected(self):
         for item in self.selectedItems():
             if isinstance(item, StoryNode):
+                if (
+                    self.pending_source is not None
+                    and self.pending_source[0] is item
+                ):
+                    self.pending_source = None
                 for edge in list(item.edges):
                     self.remove_connection(edge)
                 self.removeItem(item)
@@ -331,7 +537,7 @@ class MainWindow(QMainWindow):
 
         self.graph.connectionMessage.connect(self.statusBar().showMessage)
         self.statusBar().showMessage(
-            "Drag nodes to arrange • Connect OUT to IN • Double-click a node to edit"
+            "Drag nodes • Connect OUT to IN • Double-click to edit; add/edit choices in Choice nodes"
         )
         delete_shortcut = QShortcut(QKeySequence.Delete, self)
         delete_shortcut.activated.connect(self.graph.delete_selected)
