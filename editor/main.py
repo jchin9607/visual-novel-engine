@@ -1,5 +1,6 @@
 import sys
 import math
+import json
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
@@ -231,6 +232,7 @@ class StoryNode(QGraphicsObject):
             for edge in self.edges:
                 edge.update_path()
         return super().itemChange(change, value)
+
 
 
 class StartNode(StoryNode):
@@ -487,6 +489,8 @@ class StoryGraphScene(QGraphicsScene):
     def delete_selected(self):
         for item in self.selectedItems():
             if isinstance(item, StoryNode):
+                if isinstance(item, StartNode):
+                    continue
                 if (
                     self.pending_source is not None
                     and self.pending_source[0] is item
@@ -570,6 +574,10 @@ class MainWindow(QMainWindow):
             )
             toolbar_layout.addWidget(button)
 
+        save = QPushButton("Save")
+        toolbar_layout.addWidget(save)
+        save.clicked.connect(self.save)
+
         toolbar_layout.addStretch()
         delete_button = QPushButton("Delete selected")
         delete_button.clicked.connect(self.graph.delete_selected)
@@ -583,6 +591,64 @@ class MainWindow(QMainWindow):
         center = self.view.mapToScene(self.view.viewport().rect().center())
         offset = len(self.graph.nodes) * 28
         self.graph.add_node(center + QPointF(offset, offset), node_type)
+
+    def save(self):
+        res = {
+            "nodes": [],
+            "connections": []
+        }
+        nodes = self.graph.nodes
+        print(nodes)
+        c_choice = 0
+        c_start = 0
+        c_dialogue = 0
+        for i in range(len(nodes)):
+            node: StoryNode = nodes[i]
+            
+      
+            choices = []
+            _id = None
+            if isinstance(node, ChoiceNode):
+                choices = node.choices
+                _id = node.node_type + "-" + str(c_choice)
+                c_choice += 1
+            if isinstance(node, StartNode):
+                _id = node.node_type + "-" + str(c_start)
+                c_start +=1
+            if isinstance(node, DialogueNode):
+                _id = node.node_type + "-" + str(c_dialogue)
+                c_dialogue += 1
+
+            position = node.scenePos()
+
+            pos = {
+                "x": position.x(),
+                "y": position.y()
+            }
+            
+            data = self.get_dict_repr(_id, node.node_type, node.title, pos, node.text, choices)
+            res["nodes"].append(data)
+        print(json.dumps(res, indent=4))
+            
+            # self.title = title
+            # self.text = text
+            # self.node_type = node_type
+            # self.edges = []
+            
+
+
+
+
+    def get_dict_repr(self, id, type, title, position, text, choices):
+        data = {
+            "id": id,
+            "type": type,
+            "title": title,
+            "position": position,
+            "text": text,
+            "choices": choices
+        }
+        return data
 
 
 def main():
