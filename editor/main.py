@@ -539,7 +539,8 @@ class StoryGraphView(QGraphicsView):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self, project_path=None):
+        
         super().__init__()
         self.setWindowTitle("Story Graph — Visual Novel Engine")
         self.resize(1100, 720)
@@ -557,8 +558,12 @@ class MainWindow(QMainWindow):
         backspace_shortcut = QShortcut(QKeySequence.Backspace, self)
         backspace_shortcut.activated.connect(self.graph.delete_selected)
 
-        self.graph.add_node(QPointF(0, 0), "Start")
+        if not project_path:
+            self.graph.add_node(QPointF(0, 0), "Start")
         self.view.centerOn(0, 0)
+
+        if project_path:
+            self.load_nodes_from_save(project_path)
 
     def build_layout(self):
         container = QWidget()
@@ -617,10 +622,8 @@ class MainWindow(QMainWindow):
       
             choices = []
             _id = node.id
-            # if isinstance(node, ChoiceNode):
-            #     choices = node.choices
-            #     _id = node.node_type + "-" + str(c_choice)
-            #     c_choice += 1
+            if isinstance(node, ChoiceNode):
+                choices = node.choices
             # if isinstance(node, StartNode):
             #     _id = node.node_type + "-" + str(c_start)
             #     c_start +=1
@@ -676,9 +679,45 @@ class MainWindow(QMainWindow):
             "target_node": target_node
         }
         return data
+    
+    def read_json_to_dict(self, file_path: str) -> dict:
+        with open(file_path, "r", encoding="utf-8") as file:
+            return json.load(file)
+
+    def load_nodes_from_save(self, file_path):
+        store_id_to_ref = {}
+        d = self.read_json_to_dict(file_path)
+        nodes = d["nodes"]
+        for node in nodes:
+            pos = node["position"]
+            x: StoryNode = self.graph.add_node(QPointF(pos["x"], pos["y"]), node["type"])
+            x.id = node["id"]
+            x.title = node["title"]
+            x.text = node["text"]
+            if isinstance(x, ChoiceNode):
+                x.choices = node["choices"]
+                print(x.choices)
+            store_id_to_ref[node["id"]] = x
+
+        connections = d["connections"]
+        for connection in connections:
+            source = store_id_to_ref[connection["source_node"]]
+            target = store_id_to_ref[connection["target_node"]]
+            source_port_index = connection["source_port_index"]
+            edge = StoryConnection(source, target, source_port_index)
+            self.graph.addItem(edge)
+            self.graph.connections.append(edge)
+        store_id_to_ref = None
+        d = None
+        nodes = None
+        connections = None
+
 
 
 def main():
+    project_path = None
+    if len(sys.argv) > 1:
+        project_path = sys.argv[1]
     app = QApplication(sys.argv)
     app.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
     app.setStyleSheet(
@@ -714,7 +753,7 @@ def main():
         }
         """
     )
-    window = MainWindow()
+    window = MainWindow(project_path)
     window.show()
     sys.exit(app.exec())
 
