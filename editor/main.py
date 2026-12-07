@@ -50,6 +50,7 @@ class StoryNode(QGraphicsObject):
         self.text = text
         self.node_type = node_type
         self.edges = []
+        self.id = None
         self.setFlags(
             QGraphicsItem.ItemIsMovable
             | QGraphicsItem.ItemIsSelectable
@@ -236,26 +237,34 @@ class StoryNode(QGraphicsObject):
 
 
 class StartNode(StoryNode):
+    next_id = 0
     def __init__(self):
         super().__init__("Start", "The story begins here.", "Start")
+        self.id = "Start" + "-" + str(StartNode.next_id)
+        StartNode.next_id += 1
 
     
 
 
 class DialogueNode(StoryNode):
+    next_id = 0
     def __init__(self):
         super().__init__(
             "Dialogue", "Double-click to write dialogue.", "Dialogue"
         )
+        self.id = "Dialogue" + "-" + str(DialogueNode.next_id)
+        DialogueNode.next_id += 1
 
 
 class ChoiceNode(StoryNode):
     CHOICE_TOP = 66
     CHOICE_ROW_HEIGHT = 32
-
+    next_id = 0
     def __init__(self):
         super().__init__("Choice", "Choose what happens next.", "Choice")
         self.choices = ["Option 1", "Option 2"]
+        self.id = "Choice" + "-" + str(ChoiceNode.next_id)
+        ChoiceNode.next_id += 1
 
     def node_height(self):
         return (
@@ -598,7 +607,7 @@ class MainWindow(QMainWindow):
             "connections": []
         }
         nodes = self.graph.nodes
-        print(nodes)
+       
         c_choice = 0
         c_start = 0
         c_dialogue = 0
@@ -607,17 +616,17 @@ class MainWindow(QMainWindow):
             
       
             choices = []
-            _id = None
-            if isinstance(node, ChoiceNode):
-                choices = node.choices
-                _id = node.node_type + "-" + str(c_choice)
-                c_choice += 1
-            if isinstance(node, StartNode):
-                _id = node.node_type + "-" + str(c_start)
-                c_start +=1
-            if isinstance(node, DialogueNode):
-                _id = node.node_type + "-" + str(c_dialogue)
-                c_dialogue += 1
+            _id = node.id
+            # if isinstance(node, ChoiceNode):
+            #     choices = node.choices
+            #     _id = node.node_type + "-" + str(c_choice)
+            #     c_choice += 1
+            # if isinstance(node, StartNode):
+            #     _id = node.node_type + "-" + str(c_start)
+            #     c_start +=1
+            # if isinstance(node, DialogueNode):
+            #     _id = node.node_type + "-" + str(c_dialogue)
+            #     c_dialogue += 1
 
             position = node.scenePos()
 
@@ -628,7 +637,17 @@ class MainWindow(QMainWindow):
             
             data = self.get_dict_repr(_id, node.node_type, node.title, pos, node.text, choices)
             res["nodes"].append(data)
-        print(json.dumps(res, indent=4))
+
+        connections = self.graph.connections
+        for i in range(len(connections)):
+            connection: StoryConnection = connections[i]
+            source_id = connection.source.id
+            target_id = connection.target.id
+            data = self.get_dict_repr_connect(source_id, connection.source_port_index, target_id)
+            res["connections"].append(data)
+
+        with open("projects/data.json", "w", encoding="utf-8") as file:
+            json.dump(res, file, indent=4)
             
             # self.title = title
             # self.text = text
@@ -647,6 +666,14 @@ class MainWindow(QMainWindow):
             "position": position,
             "text": text,
             "choices": choices
+        }
+        return data
+
+    def get_dict_repr_connect(self, source_node, source_port_index, target_node):
+        data = {
+            "source_node": source_node,
+            "source_port_index": source_port_index,
+            "target_node": target_node
         }
         return data
 
