@@ -1,6 +1,7 @@
 import sys
 import math
 import json
+import subprocess
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
@@ -592,6 +593,10 @@ class MainWindow(QMainWindow):
         toolbar_layout.addWidget(save)
         save.clicked.connect(self.save)
 
+        run = QPushButton("Run")
+        toolbar_layout.addWidget(run)
+        run.clicked.connect(self.run)
+
         toolbar_layout.addStretch()
         delete_button = QPushButton("Delete selected")
         delete_button.clicked.connect(self.graph.delete_selected)
@@ -656,6 +661,9 @@ class MainWindow(QMainWindow):
             # self.text = text
             # self.node_type = node_type
             # self.edges = []
+
+    def run(self):
+        subprocess.run([sys.executable, "renderer/main.py"], check=True, capture_output=True, text=True)
             
 
 
