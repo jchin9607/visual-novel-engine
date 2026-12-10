@@ -43,6 +43,134 @@ NODE_HEIGHT = 140
 PORT_RADIUS = 7
 PORT_LABEL_WIDTH = 42
 
+class Scene(QGraphicsObject):
+    HEADER_HEIGHT = 32
+    PADDING = 28
+
+    def __init__(self, name, background=None, music=None, scene_id=None):
+        super().__init__()
+        self.name = name
+        self.background = background
+        self.music = music
+        self.child_nodes = []
+        self.id = scene_id
+        self._bounds = QRectF(0, 0, 180, 120)
+        self.setFlags(
+            QGraphicsItem.ItemIsMovable
+            | QGraphicsItem.ItemIsSelectable
+            | QGraphicsItem.ItemSendsGeometryChanges
+        )
+        self.setZValue(-1)
+
+    def boundingRect(self):
+        return self._bounds
+
+    def paint(self, painter, option, widget=None):
+        painter.setRenderHint(QPainter.Antialiasing)
+        outline = QColor("#ffffff") if self.isSelected() else QColor("#5b8992")
+        style = Qt.SolidLine if self.isSelected() else Qt.DashLine
+        painter.setPen(QPen(outline, 2, style))
+        painter.setBrush(QColor(48, 86, 94, 55))
+        painter.drawRoundedRect(self._bounds, 10, 10)
+
+        header = QRectF(
+            self._bounds.left(),
+            self._bounds.top(),
+            self._bounds.width(),
+            self.HEADER_HEIGHT,
+        )
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(48, 86, 94, 150))
+        painter.drawRoundedRect(header, 10, 10)
+        painter.drawRect(
+            QRectF(header.left(), header.bottom() - 10, header.width(), 10)
+        )
+        painter.setPen(QColor("#e4f0f2"))
+        painter.drawText(
+            header.adjusted(12, 0, -12, 0),
+            Qt.AlignVCenter | Qt.AlignLeft,
+            self.name,
+        )
+
+    def mouseDoubleClickEvent(self, event):
+        self.edit_dialog()
+        event.accept()
+
+    def edit_dialog(self):
+        dialog = QDialog()
+        dialog.setWindowTitle("Edit scene")
+        form = QFormLayout(dialog)
+
+        name_input = QLineEdit(self.name)
+        background_input = QLineEdit(self.background or "")
+        music_input = QLineEdit(self.music or "")
+        form.addRow("Scene name:", name_input)
+        form.addRow("Background:", background_input)
+        form.addRow("Music:", music_input)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.Ok | QDialogButtonBox.Cancel
+        )
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+
+        if dialog.exec() == QDialog.Accepted:
+            name = name_input.text().strip()
+            if name:
+                self.name = name
+            self.background = background_input.text().strip() or None
+            self.music = music_input.text().strip() or None
+            self.update()
+
+    def add_child(self, node):
+        if node.parentItem() is self:
+            return
+
+        scene_position = node.scenePos()
+        parent_scene = node.parentItem()
+        if isinstance(parent_scene, Scene):
+            parent_scene.remove_child(node)
+
+        node.setParentItem(self)
+        node.setPos(self.mapFromScene(scene_position))
+        self.child_nodes.append(node)
+        self.refresh_bounds()
+
+    def remove_child(self, node):
+        if node not in self.child_nodes:
+            return
+
+        scene_position = node.scenePos()
+        self.child_nodes.remove(node)
+        node.setParentItem(None)
+        node.setPos(scene_position)
+        self.refresh_bounds()
+
+    def refresh_bounds(self):
+        if self.child_nodes:
+            bounds = self.child_nodes[0].mapRectToParent(
+                self.child_nodes[0].boundingRect()
+            )
+            for node in self.child_nodes[1:]:
+                bounds = bounds.united(node.mapRectToParent(node.boundingRect()))
+            bounds = bounds.adjusted(
+                -self.PADDING,
+                -(self.HEADER_HEIGHT + self.PADDING),
+                self.PADDING,
+                self.PADDING,
+            )
+            bounds.setWidth(max(180, bounds.width()))
+            bounds.setHeight(max(120, bounds.height()))
+        else:
+            bounds = QRectF(0, 0, 180, 120)
+
+        if bounds != self._bounds:
+            self.prepareGeometryChange()
+            self._bounds = bounds
+            self.update()
+
+
 # A Node
 class StoryNode(QGraphicsObject):
     def __init__(self, title, text, node_type="Dialogue"):
@@ -56,6 +184,7 @@ class StoryNode(QGraphicsObject):
             QGraphicsItem.ItemIsMovable
             | QGraphicsItem.ItemIsSelectable
             | QGraphicsItem.ItemSendsGeometryChanges
+            | QGraphicsItem.ItemSendsScenePositionChanges
         )
         self.setZValue(1)
 
@@ -231,6 +360,10 @@ class StoryNode(QGraphicsObject):
 
     def itemChange(self, change, value):
         if change == QGraphicsItem.ItemPositionHasChanged:
+            parent = self.parentItem()
+            if isinstance(parent, Scene):
+                parent.refresh_bounds()
+        elif change == QGraphicsItem.ItemScenePositionHasChanged:
             for edge in self.edges:
                 edge.update_path()
         return super().itemChange(change, value)
@@ -350,6 +483,9 @@ class ChoiceNode(StoryNode):
             self.prepareGeometryChange()
             self.choices = choices or ["Option 1"]
             self.update()
+            parent = self.parentItem()
+            if isinstance(parent, Scene):
+                parent.refresh_bounds()
             for edge in self.edges:
                 edge.update_path()
 
@@ -418,6 +554,7 @@ class StoryGraphScene(QGraphicsScene):
         self.setSceneRect(-1600, -1200, 3200, 2400)
         self.nodes = []
         self.connections = []
+        self.scenes = []
         self.pending_source = None
 
     def drawBackground(self, painter, rect):
@@ -449,6 +586,39 @@ class StoryGraphScene(QGraphicsScene):
         node.setPos(position)
         self.nodes.append(node)
         return node
+
+    def group_selected_nodes(self):
+        nodes = [
+            item for item in self.selectedItems() if isinstance(item, StoryNode)
+        ]
+        if not nodes:
+            self.connectionMessage.emit("Select one or more story nodes to group.")
+            return
+
+        scene_number = len(self.scenes) + 1
+        scene_id = f"Scene-{scene_number - 1}"
+        existing_ids = {scene.id for scene in self.scenes}
+        while scene_id in existing_ids:
+            scene_number += 1
+            scene_id = f"Scene-{scene_number - 1}"
+
+        scene = Scene(f"Scene {scene_number}", scene_id=scene_id)
+        self.addItem(scene)
+        self.scenes.append(scene)
+        for node in nodes:
+            scene.add_child(node)
+        for old_scene in list(self.scenes):
+            if old_scene is not scene and not old_scene.child_nodes:
+                self.remove_scene(old_scene)
+        scene.setSelected(False)
+        self.connectionMessage.emit(f"Grouped {len(nodes)} node(s) in {scene.name}.")
+
+    def remove_scene(self, scene):
+        for node in list(scene.child_nodes):
+            scene.remove_child(node)
+        if scene in self.scenes:
+            self.scenes.remove(scene)
+        self.removeItem(scene)
 
     def handle_output_click(self, node, port_index=0):
         previous = self.pending_source
@@ -508,10 +678,15 @@ class StoryGraphScene(QGraphicsScene):
                     self.pending_source = None
                 for edge in list(item.edges):
                     self.remove_connection(edge)
+                parent = item.parentItem()
+                if isinstance(parent, Scene):
+                    parent.remove_child(item)
                 self.removeItem(item)
                 self.nodes.remove(item)
             elif isinstance(item, StoryConnection):
                 self.remove_connection(item)
+            elif isinstance(item, Scene):
+                self.remove_scene(item)
 
     def remove_connection(self, edge):
         if edge in self.connections:
@@ -589,6 +764,10 @@ class MainWindow(QMainWindow):
             )
             toolbar_layout.addWidget(button)
 
+        group_button = QPushButton("Group as scene")
+        group_button.clicked.connect(self.graph.group_selected_nodes)
+        toolbar_layout.addWidget(group_button)
+
         save = QPushButton("Save")
         toolbar_layout.addWidget(save)
         save.clicked.connect(self.save)
@@ -614,7 +793,8 @@ class MainWindow(QMainWindow):
     def save(self):
         res = {
             "nodes": [],
-            "connections": []
+            "connections": [],
+            "scenes": [],
         }
         nodes = self.graph.nodes
        
@@ -653,6 +833,17 @@ class MainWindow(QMainWindow):
             target_id = connection.target.id
             data = self.get_dict_repr_connect(source_id, connection.source_port_index, target_id)
             res["connections"].append(data)
+
+        for scene in self.graph.scenes:
+            res["scenes"].append(
+                {
+                    "id": scene.id,
+                    "name": scene.name,
+                    "background": scene.background,
+                    "music": scene.music,
+                    "child_node_ids": [node.id for node in scene.child_nodes],
+                }
+            )
 
         with open("projects/data.json", "w", encoding="utf-8") as file:
             json.dump(res, file, indent=4)
@@ -707,6 +898,18 @@ class MainWindow(QMainWindow):
                 print(x.choices)
             store_id_to_ref[node["id"]] = x
 
+        for scene_data in d.get("scenes", []):
+            scene = Scene(
+                scene_data["name"],
+                background=scene_data.get("background"),
+                music=scene_data.get("music"),
+                scene_id=scene_data["id"],
+            )
+            self.graph.addItem(scene)
+            self.graph.scenes.append(scene)
+            for node_id in scene_data.get("child_node_ids", []):
+                scene.add_child(store_id_to_ref[node_id])
+
         connections = d["connections"]
         for connection in connections:
             source = store_id_to_ref[connection["source_node"]]
@@ -726,6 +929,19 @@ def main():
     project_path = None
     if len(sys.argv) > 1:
         project_path = sys.argv[1]
+    else:
+        from pathlib import Path
+        PROJECT_ROOT = Path(__file__).parent.parent
+        ASSETS_DIR = PROJECT_ROOT / "projects" / "assets"
+        if not ASSETS_DIR.exists():
+            ASSETS_DIR.mkdir(parents=True, exist_ok=True)
+        CHARACTERS_DIR = ASSETS_DIR / "characters"
+        BACKGROUNDS_DIR = ASSETS_DIR / "backgrounds"
+        MUSIC_DIR = ASSETS_DIR / "music"
+        for directory in [CHARACTERS_DIR, BACKGROUNDS_DIR, MUSIC_DIR]:
+            if not directory.exists():
+                directory.mkdir(parents=True, exist_ok=True)
+
     app = QApplication(sys.argv)
     app.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
     app.setStyleSheet(
