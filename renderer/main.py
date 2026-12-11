@@ -1,38 +1,301 @@
-import pygame
 import json
+import sys
+from pathlib import Path
 
-pygame.init()
-screen = pygame.display.set_mode((640, 640))
-clock = pygame.time.Clock()
-running = True
+import pygame
 
 
-start = 0
-dialogue = 1
-choice = 2
-end = 3
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_PROJECT = ROOT / "projects" / "data.json"
+SCREEN_SIZE = (960, 640)
+BACKGROUND_COLOR = (20, 20, 28)
+PANEL_COLOR = (16, 16, 22, 225)
+TEXT_COLOR = (245, 245, 245)
+CHOICE_COLOR = (55, 75, 110)
+CHOICE_HOVER_COLOR = (78, 105, 150)
 
-state = start
 
-while running:
-    for event in pygame.event.get():
+class VisualNovel:
+    def __init__(self, project_path):
+        self.project_path = Path(project_path).resolve()
+        with self.project_path.open(encoding="utf-8") as project_file:
+            data = json.load(project_file)
+
+        self.nodes = {node["id"]: node for node in data["nodes"]}
+        if len(self.nodes) != len(data["nodes"]):
+            raise ValueError("The project contains duplicate node IDs.")
+
+        self.scenes = {scene["id"]: scene for scene in data.get("scenes", [])}
+        self.node_scenes = {}
+        for scene in self.scenes.values():
+            for node_id in scene.get("child_node_ids", []):
+                if node_id not in self.nodes:
+                    raise ValueError(
+                        f"Scene {scene['id']!r} refers to missing node {node_id!r}."
+                    )
+                self.node_scenes[node_id] = scene["id"]
+
+        self.outputs = {}
+        for connection in data["connections"]:
+            source_id = connection["source_node"]
+            target_id = connection["target_node"]
+            port_index = connection["source_port_index"]
+            if source_id not in self.nodes or target_id not in self.nodes:
+                raise ValueError(f"Connection refers to a missing node: {connection}")
+            output = (source_id, port_index)
+            if output in self.outputs:
+                raise ValueError(
+                    f"Node {source_id!r} has more than one connection on port "
+                    f"{port_index}."
+                )
+            self.outputs[output] = target_id
+
+        start_nodes = [
+            node_id
+            for node_id, node in self.nodes.items()
+            if node["type"] == "Start"
+        ]
+        if len(start_nodes) != 1:
+            raise ValueError(
+                f"Expected exactly one Start node; found {len(start_nodes)}."
+            )
+
+        pygame.init()
+        self.screen = pygame.display.set_mode(SCREEN_SIZE)
+        pygame.display.set_caption("Visual Novel")
+        self.clock = pygame.time.Clock()
+        self.font = pygame.font.Font(None, 30)
+        self.title_font = pygame.font.Font(None, 36)
+        self.small_font = pygame.font.Font(None, 24)
+
+        self.current_id = None
+        self.current_scene_id = None
+        self.background_cache = {}
+        self.choice_rects = []
+        self.finished = False
+        self.running = True
+        self._enter_node(start_nodes[0])
+
+    def _enter_node(self, node_id):
+        visited_starts = set()
+        while True:
+            if node_id not in self.nodes:
+                raise ValueError(f"Project refers to missing node {node_id!r}.")
+            node = self.nodes[node_id]
+            self.current_id = node_id
+
+            scene_id = self.node_scenes.get(node_id)
+            if scene_id is not None and scene_id != self.current_scene_id:
+                self.current_scene_id = scene_id
+                self._start_scene_music(self.scenes[scene_id])
+
+            if node["type"] != "Start":
+                return
+            if node_id in visited_starts:
+                raise ValueError("The Start node is part of a cycle.")
+            visited_starts.add(node_id)
+            next_id = self.outputs.get((node_id, 0))
+            if next_id is None:
+                self.finished = True
+                return
+            node_id = next_id
+
+    def _asset_path(self, value):
+        path = Path(value)
+        if not path.is_absolute():
+            path = self.project_path.parent / path
+        return path.resolve()
+
+    def _start_scene_music(self, scene):
+        music = scene.get("music")
+        if not music:
+            if pygame.mixer.get_init():
+                pygame.mixer.music.stop()
+            return
+
+        path = self._asset_path(music)
+        if path.suffix.lower() not in {".mp3", ".ogg", ".wav", ".flac"}:
+            print(f"Skipping scene music; unsupported audio file: {path}", file=sys.stderr)
+            return
+        if not path.is_file():
+            print(f"Scene music file not found: {path}", file=sys.stderr)
+            return
+
+        try:
+            if not pygame.mixer.get_init():
+                pygame.mixer.init()
+            pygame.mixer.music.load(str(path))
+            pygame.mixer.music.play(-1)
+        except pygame.error as error:
+            print(f"Could not play scene music {path}: {error}", file=sys.stderr)
+
+    def _background(self):
+        scene = self.scenes.get(self.current_scene_id)
+        background = scene.get("background") if scene else None
+        if not background:
+            return None
+
+        path = self._asset_path(background)
+        if path not in self.background_cache:
+            if not path.is_file():
+                raise FileNotFoundError(f"Scene background file not found: {path}")
+            self.background_cache[path] = pygame.image.load(str(path)).convert()
+        return self.background_cache[path]
+
+    def _next(self, port_index=0):
+        next_id = self.outputs.get((self.current_id, port_index))
+        if next_id is None:
+            self.finished = True
+            return
+        self.finished = False
+        self._enter_node(next_id)
+
+    def _wrap(self, text, font, max_width):
+        lines = []
+        for paragraph in text.splitlines() or [""]:
+            words = paragraph.split()
+            line = ""
+            for word in words:
+                candidate = f"{line} {word}".strip()
+                if line and font.size(candidate)[0] > max_width:
+                    lines.append(line)
+                    line = word
+                else:
+                    line = candidate
+            lines.append(line)
+        return lines
+
+    def _draw_background(self):
+        self.screen.fill(BACKGROUND_COLOR)
+        image = self._background()
+        if image is None:
+            return
+
+        width, height = SCREEN_SIZE
+        scale = max(width / image.get_width(), height / image.get_height())
+        scaled_size = (
+            round(image.get_width() * scale),
+            round(image.get_height() * scale),
+        )
+        image = pygame.transform.smoothscale(image, scaled_size)
+        position = (
+            (width - scaled_size[0]) // 2,
+            (height - scaled_size[1]) // 2,
+        )
+        self.screen.blit(image, position)
+
+    def _draw(self):
+        self._draw_background()
+        self.choice_rects = []
+
+        panel = pygame.Surface((880, 300), pygame.SRCALPHA)
+        panel.fill(PANEL_COLOR)
+        panel_rect = panel.get_rect(midbottom=(SCREEN_SIZE[0] // 2, SCREEN_SIZE[1] - 20))
+        self.screen.blit(panel, panel_rect)
+
+        if self.finished:
+            label = self.title_font.render("The End", True, TEXT_COLOR)
+            self.screen.blit(label, label.get_rect(center=panel_rect.center))
+            hint = self.small_font.render("Press Esc to exit", True, TEXT_COLOR)
+            self.screen.blit(
+                hint,
+                hint.get_rect(center=(panel_rect.centerx, panel_rect.centery + 38)),
+            )
+            return
+
+        node = self.nodes[self.current_id]
+        padding = 28
+        title = self.title_font.render(node.get("title", ""), True, TEXT_COLOR)
+        self.screen.blit(title, (panel_rect.x + padding, panel_rect.y + 20))
+
+        text_y = panel_rect.y + 65
+        lines = self._wrap(node.get("text", ""), self.font, panel_rect.width - 2 * padding)
+        for line in lines:
+            self.screen.blit(
+                self.font.render(line, True, TEXT_COLOR),
+                (panel_rect.x + padding, text_y),
+            )
+            text_y += 32
+
+        if node["type"] == "Choice":
+            choices = node.get("choices", [])
+            choice_y = max(text_y + 12, panel_rect.y + 145)
+            for index, choice in enumerate(choices):
+                rect = pygame.Rect(
+                    panel_rect.x + padding,
+                    choice_y,
+                    panel_rect.width - 2 * padding,
+                    42,
+                )
+                color = (
+                    CHOICE_HOVER_COLOR
+                    if rect.collidepoint(pygame.mouse.get_pos())
+                    else CHOICE_COLOR
+                )
+                pygame.draw.rect(self.screen, color, rect, border_radius=6)
+                label = self.font.render(f"{index + 1}. {choice}", True, TEXT_COLOR)
+                self.screen.blit(label, (rect.x + 12, rect.y + 8))
+                self.choice_rects.append(rect)
+                choice_y += 50
+        else:
+            hint = self.small_font.render("Click or press Space to continue", True, TEXT_COLOR)
+            self.screen.blit(
+                hint,
+                (panel_rect.right - hint.get_width() - padding, panel_rect.bottom - 34),
+            )
+
+    def _handle_event(self, event):
         if event.type == pygame.QUIT:
-            running = False
+            self.running = False
+        elif event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_ESCAPE:
+                self.running = False
+            elif self.finished and event.key == pygame.K_r:
+                start_id = next(
+                    node_id
+                    for node_id, node in self.nodes.items()
+                    if node["type"] == "Start"
+                )
+                self.finished = False
+                self.current_scene_id = None
+                self._enter_node(start_id)
+            elif not self.finished:
+                node = self.nodes[self.current_id]
+                if node["type"] == "Choice" and pygame.K_1 <= event.key <= pygame.K_9:
+                    choice_index = event.key - pygame.K_1
+                    if choice_index < len(node.get("choices", [])):
+                        self._next(choice_index)
+                elif node["type"] != "Choice" and event.key in (
+                    pygame.K_SPACE,
+                    pygame.K_RETURN,
+                ):
+                    self._next()
+        elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+            if self.finished:
+                return
+            node = self.nodes[self.current_id]
+            if node["type"] == "Choice":
+                for index, rect in enumerate(self.choice_rects):
+                    if rect.collidepoint(event.pos):
+                        self._next(index)
+                        break
+            else:
+                self._next()
+
+    def run(self):
+        while self.running:
+            for event in pygame.event.get():
+                self._handle_event(event)
+            self._draw()
+            pygame.display.flip()
+            self.clock.tick(60)
+        pygame.quit()
 
 
+def main():
+    project_path = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_PROJECT
+    VisualNovel(project_path).run()
 
-    match state:
-        case 0:
-            pass
-        case 1:
-            pass
-        case 2:
-            pass
-        case 3:
-            pass
-        case _:
-            pass
 
-    pygame.display.flip()
-    clock.tick(60)
-pygame.quit()
+if __name__ == "__main__":
+    main()
