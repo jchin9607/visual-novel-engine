@@ -13,6 +13,7 @@ from PySide6.QtGui import (
     QPolygonF,
     QKeySequence,
     QShortcut,
+    QPixmap
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -35,6 +36,7 @@ from PySide6.QtWidgets import (
     QTextEdit,
     QVBoxLayout,
     QWidget,
+    QFileDialog
 )
 
 
@@ -61,7 +63,7 @@ class Scene(QGraphicsObject):
             | QGraphicsItem.ItemSendsGeometryChanges
         )
         self.setZValue(-1)
-
+        self._pixmap = None if self.background is None else QPixmap(self.background)
     def boundingRect(self):
         return self._bounds
 
@@ -69,9 +71,13 @@ class Scene(QGraphicsObject):
         painter.setRenderHint(QPainter.Antialiasing)
         outline = QColor("#ffffff") if self.isSelected() else QColor("#5b8992")
         style = Qt.SolidLine if self.isSelected() else Qt.DashLine
+        if self._pixmap:
+            if not self._pixmap.isNull():
+                painter.drawPixmap(self._bounds.toRect(), self._pixmap)
         painter.setPen(QPen(outline, 2, style))
         painter.setBrush(QColor(48, 86, 94, 55))
         painter.drawRoundedRect(self._bounds, 10, 10)
+        
 
         header = QRectF(
             self._bounds.left(),
@@ -102,12 +108,37 @@ class Scene(QGraphicsObject):
         form = QFormLayout(dialog)
 
         name_input = QLineEdit(self.name)
-        background_input = QLineEdit(self.background or "")
-        music_input = QLineEdit(self.music or "")
+        background_label = QLabel(self.background or "")
+        prev_background = self.background
+        background_label = QLabel(self.music or "")
+        prev_music = self.music
         form.addRow("Scene name:", name_input)
-        form.addRow("Background:", background_input)
-        form.addRow("Music:", music_input)
+        form.addRow("Background:", background_label)
+        form.addRow("Music:", background_label)
 
+        search_background_button = QPushButton("Upload Background")
+        search_background_button.clicked.connect(lambda: search_file("background"))
+        search_music_button = QPushButton("Upload Music")
+        search_music_button.clicked.connect(lambda: search_file("music"))
+        def search_file(mediatype="background"):
+            file_path, _ = QFileDialog.getOpenFileName(
+                None,
+                "Select an Image",
+                "",
+                "Media Files (*.png *.jpg *.jpeg *.mp3 *.wav *.ogg);;Images (*.png *.jpg *.jpeg);;Audio (*.mp3 *.wav *.ogg *.flac)"
+            )
+            if mediatype == "background":
+                self.background = file_path
+                background_label.setText(self.background)
+
+            elif mediatype == "music":
+                self.music = file_path
+                background_label.setText(self.background)
+            
+
+        
+        form.addRow(search_background_button)
+        form.addRow(search_music_button)
         buttons = QDialogButtonBox(
             QDialogButtonBox.Ok | QDialogButtonBox.Cancel
         )
@@ -115,13 +146,20 @@ class Scene(QGraphicsObject):
         buttons.rejected.connect(dialog.reject)
         form.addRow(buttons)
 
-        if dialog.exec() == QDialog.Accepted:
+        result = dialog.exec()
+        if result == QDialog.Accepted:
             name = name_input.text().strip()
             if name:
                 self.name = name
-            self.background = background_input.text().strip() or None
-            self.music = music_input.text().strip() or None
+            # self.background = background_label.text().strip() or None
+            # self.music = background_label.text().strip() or None
+            self._pixmap = QPixmap(self.background)
             self.update()
+        elif result == QDialog.Rejected:
+            self.background = prev_background
+            self.music = prev_music
+            self.update()
+
 
     def add_child(self, node):
         if node.parentItem() is self:
@@ -169,6 +207,8 @@ class Scene(QGraphicsObject):
             self.prepareGeometryChange()
             self._bounds = bounds
             self.update()
+
+    
 
 
 # A Node
@@ -895,7 +935,6 @@ class MainWindow(QMainWindow):
             x.text = node["text"]
             if isinstance(x, ChoiceNode):
                 x.choices = node["choices"]
-                print(x.choices)
             store_id_to_ref[node["id"]] = x
 
         for scene_data in d.get("scenes", []):
@@ -922,6 +961,8 @@ class MainWindow(QMainWindow):
         d = None
         nodes = None
         connections = None
+
+    
 
 
 
