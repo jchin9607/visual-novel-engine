@@ -110,11 +110,11 @@ class Scene(QGraphicsObject):
         name_input = QLineEdit(self.name)
         background_label = QLabel(self.background or "")
         prev_background = self.background
-        background_label = QLabel(self.music or "")
+        music_label = QLabel(self.music or "")
         prev_music = self.music
         form.addRow("Scene name:", name_input)
         form.addRow("Background:", background_label)
-        form.addRow("Music:", background_label)
+        form.addRow("Music:", music_label)
 
         search_background_button = QPushButton("Upload Background")
         search_background_button.clicked.connect(lambda: search_file("background"))
@@ -133,7 +133,7 @@ class Scene(QGraphicsObject):
 
             elif mediatype == "music":
                 self.music = file_path
-                background_label.setText(self.background)
+                music_label.setText(self.music)
             
 
         
