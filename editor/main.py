@@ -758,6 +758,7 @@ class MainWindow(QMainWindow):
     def __init__(self, project_path=None):
         
         super().__init__()
+        self.project_title = None
         self.setWindowTitle("Story Graph — Visual Novel Engine")
         self.resize(1100, 720)
 
@@ -836,6 +837,8 @@ class MainWindow(QMainWindow):
             "connections": [],
             "scenes": [],
         }
+        if self.project_title:
+            res["title"] = self.project_title
         nodes = self.graph.nodes
        
         c_choice = 0
@@ -926,6 +929,7 @@ class MainWindow(QMainWindow):
     def load_nodes_from_save(self, file_path):
         store_id_to_ref = {}
         d = self.read_json_to_dict(file_path)
+        self.project_title = d.get("title")
         nodes = d["nodes"]
         for node in nodes:
             pos = node["position"]
